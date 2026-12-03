@@ -3,7 +3,8 @@
  * DEI Chatbot — MCP connector untuk Claude (tenant dias-2)
  * URL: https://chatbot.deintegra.com/dias-2/mcp/?k=<key>
  * MCP Streamable HTTP: JSON-RPC 2.0 lewat POST, balasan application/json (tanpa SSE).
- * Data chat, kontak & lead hanya DIBACA. Yang ditulis hanya task Claude (data/mcp-tasks.json).
+ * Data chat, kontak & lead hanya DIBACA. Yang ditulis hanya task — langsung di kanban menu Task dashboard
+ * (data/tasks.json, format v1.2.214, kunci data/.locks/tasks.lock yang sama dengan dashboard).
  * Berdiri sendiri (tidak ikut paket update tenant). Mendukung penyimpanan file maupun mysql (data/server.php).
  */
 date_default_timezone_set('Asia/Jakarta');   // semua tanggal = WIB
@@ -13,7 +14,10 @@ ini_set('display_errors', '0');
 const MCP_VERSION = 'mcp-1.0.0';
 define('DATA_DIR', dirname(__DIR__) . '/data');
 define('KEY_FILE', DATA_DIR . '/mcp-key.php');       // <?php return '...';  (PHP: tidak bisa dibaca lewat browser)
-define('TASKS_FILE', DATA_DIR . '/mcp-tasks.json');  // terpisah dari data/tasks.json milik menu Task dashboard
+define('TASKS_FILE', DATA_DIR . '/tasks.json');      // menu Task dashboard (v1.2.214): {id: task}
+define('USERS_FILE', DATA_DIR . '/users.json');
+define('TASKS_MAX', 5000);
+define('TASK_NOTES_MAX', 300);
 define('LOG_FILE', DATA_DIR . '/mcp-access.log');
 define('RATE_FILE', DATA_DIR . '/mcp-rate.json');
 define('RATE_MAX', 60);                              // permintaan per menit per IP
@@ -167,7 +171,7 @@ function waThreads($since = '') {
         if (($e['channel'] ?? '') !== 'whatsapp') continue;
         $n = preg_replace('/\D/', '', (string)($e['ip'] ?? '')); if ($n === '') continue;
         $ts = (string)($e['ts'] ?? ''); if ($since !== '' && $ts < $since) continue;
-        if (!isset($out[$n])) $out[$n] = ['ch' => 'wa', 'id' => $n, 'ts' => $ts, 'q' => (string)($e['q'] ?? ''), 'a' => (string)($e['a'] ?? ''), 'n' => 0, 'state' => waState($e), 'g' => strlen($n) > 15];
+        if (!isset($out[$n])) $out[$n] = ['ch' => 'wa', 'id' => $n, 'ts' => $ts, 'q' => (string)($e['q'] ?? ''), 'a' => (string)($e['a'] ?? ''), 'n' => 0, 'state' => strlen($n) > 15 ? 'grup' : waState($e), 'g' => strlen($n) > 15];
         $out[$n]['n']++;
         if ($out[$n]['q'] === '' && ($e['q'] ?? '') !== '') $out[$n]['q'] = (string)$e['q'];   // pesan pelanggan terakhir
     }
@@ -199,22 +203,57 @@ function resolveContact($s) {
     return ['err', 'Ada ' . count($hit) . ' kontak cocok dengan "' . cut($s, 60) . '": ' . implode(', ', array_slice($hit, 0, 8)) . '. Sebutkan nomornya.'];
 }
 
-/* ============================== task Claude ============================== */
-function tasksAll() { $t = readJson(TASKS_FILE, []); return is_array($t) ? array_values($t) : []; }
-/** Baca-ubah-tulis task di bawah kunci berkas. $fn(&$tasks) mengembalikan hasil (string = galat). */
+/* ============================== task (kanban menu Task, v1.2.214) ==============================
+ * Format sama dengan aksi task_save/task_note dashboard:
+ * {id:{id,title,status new|progress|pending|done|closed,assignee,due,src:null,lead,notes:[{id,by,by_name,at,text}],
+ *      log:[{at,by,by_name,s}],by,by_name,created_at,status_at,updated_at,updated_by,updated_by_name, priority (tambahan), source:'claude'}} */
+const TK_ST = ['new' => 'Baru', 'progress' => 'On progress', 'pending' => 'Pending', 'done' => 'Done', 'closed' => 'Closed'];
+const TK_OPEN = ['new', 'progress', 'pending'];
+function users() { static $u = null; if ($u === null) { $u = []; foreach ((array)readJson(USERS_FILE, []) as $x) if (is_array($x) && !empty($x['username']) && empty($x['internal'])) $u[(string)$x['username']] = $x; } return $u; }
+/** Akun pencatat task dari Claude: Super Admin pertama (sama dengan login Dias). */
+function me() {
+    static $m = null; if ($m !== null) return $m;
+    foreach (users() as $un => $x) if (($x['role'] ?? '') === 'super_admin' || (($x['role'] ?? '') === 'admin' && empty($x['migrated_3role']))) { $m = [$un, (string)($x['name'] ?? $un)]; return $m; }
+    $k = array_key_first(users()); $m = $k !== null ? [$k, (string)(users()[$k]['name'] ?? $k)] : ['claude', 'Claude']; return $m;
+}
+function userFind($s) {   // username atau nama -> username | null
+    $s = mb_strtolower(trim((string)$s)); if ($s === '') return null;
+    foreach (users() as $un => $x) if (mb_strtolower($un) === $s) return $un;
+    $hit = []; foreach (users() as $un => $x) if (mb_strpos(mb_strtolower((string)($x['name'] ?? '')), $s) !== false) $hit[] = $un;
+    return count($hit) === 1 ? $hit[0] : null;
+}
+function uName($un) { return (string)(users()[$un]['name'] ?? $un); }
+function tkClean($s, $max) { return mb_substr(trim((string)preg_replace('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u', '', (string)$s)), 0, $max); }
+function tasksAll() { $t = readJson(TASKS_FILE, []); return is_array($t) ? $t : []; }
+/** Baca-ubah-tulis tasks.json di bawah kunci yang sama dengan dashboard. $fn(&$all) -> hasil | string galat. */
 function tasksMutate($fn) {
-    $fp = fopen(TASKS_FILE . '.lock', 'c'); if (!$fp || !flock($fp, LOCK_EX)) return 'Gagal mengunci berkas task.';
-    try { $all = tasksAll(); $r = $fn($all); if (!is_string($r) && !writeJson(TASKS_FILE, array_values($all))) $r = 'Gagal menyimpan task.'; }
-    finally { flock($fp, LOCK_UN); fclose($fp); }
+    $dir = DATA_DIR . '/.locks'; if (!is_dir($dir)) @mkdir($dir, 0755, true);
+    $fp = @fopen($dir . '/tasks.lock', 'c'); if (!$fp || !flock($fp, LOCK_EX)) return 'Gagal mengunci berkas task.';
+    try {
+        $all = tasksAll(); $r = $fn($all);
+        if (!is_string($r) && !writeJson(TASKS_FILE, $all ?: new stdClass())) $r = 'Gagal menyimpan task.';
+    } finally { flock($fp, LOCK_UN); fclose($fp); }
     return $r;
 }
 function taskLine($t) {
-    $x = '- [' . $t['id'] . '] ' . $t['title'] . ' · ' . ($t['status'] === 'done' ? 'SELESAI' : 'open');
-    if (($t['priority'] ?? 'normal') !== 'normal') $x .= ' · prioritas ' . $t['priority'];
-    if (($t['due'] ?? '') !== '') $x .= ' · tenggat ' . $t['due'] . ($t['status'] === 'open' && $t['due'] < today() ? ' (LEWAT)' : ($t['due'] === today() ? ' (hari ini)' : ''));
-    if (!empty($t['contact'])) $x .= ' · kontak ' . (is_array($t['contact']) ? trim(($t['contact']['name'] ?? '') . ' ' . ($t['contact']['number'] ?? '')) : $t['contact']);
-    if (($t['notes'] ?? '') !== '') $x .= "\n    catatan: " . cut($t['notes'], CUT);
+    $st = (string)($t['status'] ?? 'new');
+    $x = '- [' . ($t['id'] ?? '') . '] ' . ($t['title'] ?? '') . ' · ' . (TK_ST[$st] ?? $st);
+    if (($t['priority'] ?? 'normal') !== 'normal' && ($t['priority'] ?? '') !== '') $x .= ' · prioritas ' . $t['priority'];
+    if (($t['assignee'] ?? '') !== '') $x .= ' · PJ ' . uName($t['assignee']);
+    $d = (string)($t['due'] ?? '');
+    if ($d !== '') $x .= ' · tenggat ' . $d . (in_array($st, TK_OPEN, true) && $d < today() ? ' (LEWAT)' : ($d === today() ? ' (hari ini)' : ''));
+    if (!empty($t['src']['num'])) $x .= ' · dari chat ' . who((string)$t['src']['num']);
+    elseif (($t['lead'] ?? '') !== '') $x .= ' · lead ' . who((string)$t['lead']);
+    $notes = array_values((array)($t['notes'] ?? []));
+    foreach (array_slice($notes, -2) as $n) $x .= "\n    catatan " . hm($n['at'] ?? '') . ' ' . ($n['by_name'] ?? '') . ': ' . cut($n['text'] ?? '');
     return $x;
+}
+/** Status dari kata pengguna. */
+function tkStatus($s) {
+    $s = mb_strtolower(trim((string)$s));
+    $m = ['new' => 'new', 'baru' => 'new', 'open' => 'new', 'buka' => 'new', 'progress' => 'progress', 'on progress' => 'progress', 'proses' => 'progress', 'dikerjakan' => 'progress',
+          'pending' => 'pending', 'tunda' => 'pending', 'done' => 'done', 'selesai' => 'done', 'beres' => 'done', 'closed' => 'closed', 'tutup' => 'closed', 'batal' => 'closed'];
+    return $m[$s] ?? null;
 }
 
 /* ============================== tools ============================== */
@@ -245,14 +284,18 @@ function tools() {
             'vip' => ['type' => 'boolean', 'description' => 'true = hanya VIP'], 'limit' => $int('Jumlah lead (default 20)', 1, 100)], [], $ro),
         $T('get_stats', 'Statistik', 'Angka ringkas satu periode: jumlah chat & pesan per channel (WA/web), kontak WA baru, lead baru, chat yang PERLU DIBALAS, dan task terbuka.',
            ['period' => $en(['today', '7d', '30d'], 'today (default), 7d, 30d')], [], $ro),
-        $T('list_tasks', 'Daftar task', 'Daftar task pribadi yang dicatat lewat Claude, beserta id (untuk update_task). Default hanya yang masih open.',
-           ['status' => $en(['open', 'done', 'all'], 'open (default), done, all'), 'due' => $en(['today', 'week', 'overdue'], 'today = tenggat hari ini, week = 7 hari ke depan, overdue = lewat tenggat (opsional)')], [], $ro),
-        $T('add_task', 'Tambah task', 'Simpan task baru. Untuk perintah seperti "catat task follow up Bagong besok" atau "tambah task telepon klien besok jam 10" (jam ditulis di judul).',
+        $T('list_tasks', 'Daftar task', 'Daftar task di kanban menu Task dashboard (termasuk yang dibuat tim), beserta id untuk update_task, status, penanggung jawab (PJ), tenggat, catatan terbaru. Juga daftar pengguna yang bisa ditugaskan. Default hanya yang belum selesai.',
+           ['status' => $en(['open', 'done', 'all', 'new', 'progress', 'pending', 'closed'], 'open (default) = Baru + On progress + Pending; done = Done + Closed; all = semua'),
+            'due' => $en(['today', 'week', 'overdue'], 'today = tenggat hari ini, week = 7 hari ke depan, overdue = lewat tenggat (opsional)'),
+            'assignee' => $str('Saring per penanggung jawab: username atau nama; "saya" = akun saya (opsional)'), 'limit' => $int('Jumlah task (default 30)', 1, 200)], [], $ro),
+        $T('add_task', 'Tambah task', 'Tambah task ke kanban menu Task dashboard (kolom Baru). Untuk perintah seperti "catat task follow up Bagong besok" atau "tambah task telepon klien besok jam 10" (jam ditulis di judul). Bisa langsung ditugaskan ke anggota tim.',
            ['title' => $str('Judul task, singkat dan jelas'), 'notes' => $str('Catatan (opsional)'), 'due' => $str($due . ' (opsional)'), 'priority' => $pri,
-            'contact' => $str('Nomor atau nama kontak terkait (opsional)')], ['title'], $rw),
-        $T('update_task', 'Ubah task', 'Ubah task: tandai selesai (status done), buka lagi (open), ganti judul/tenggat/prioritas, atau tambah catatan. Hanya kolom yang diisi yang berubah. Id dari list_tasks.',
-           ['id' => $str('Id task'), 'status' => $en(['open', 'done'], 'open atau done'), 'title' => $str('Judul baru'), 'notes' => $str('Catatan yang DITAMBAHKAN ke catatan lama'),
-            'due' => $str($due . '; "-" = hapus tenggat'), 'priority' => $pri], ['id'], $rw),
+            'assignee' => $str('Penanggung jawab: username atau nama anggota tim (opsional)'),
+            'contact' => $str('Nomor atau nama kontak terkait (opsional); bila sudah jadi lead, task ditautkan ke lead itu')], ['title'], $rw),
+        $T('update_task', 'Ubah task', 'Ubah task di kanban: pindah status (new/progress/pending/done/closed; "selesai" = done), ganti judul, tenggat, prioritas, penanggung jawab, atau tambah catatan. Hanya kolom yang diisi yang berubah. Id dari list_tasks.',
+           ['id' => $str('Id task'), 'status' => $en(['new', 'progress', 'pending', 'done', 'closed'], 'new = Baru, progress = On progress, pending, done = selesai, closed = ditutup'),
+            'title' => $str('Judul baru'), 'notes' => $str('Catatan yang ditambahkan ke task'),
+            'due' => $str($due . '; "-" = hapus tenggat'), 'priority' => $pri, 'assignee' => $str('Penanggung jawab baru (username/nama); "-" = kosongkan')], ['id'], $rw),
     ];
 }
 
@@ -354,74 +397,96 @@ function callTool($name, $a) {
         $web = webThreads($since);
         $ln = 0; foreach (leads() as $l) { if (!is_array($l)) continue; $c = (string)(($l['created_at'] ?? '') ?: ($l['analyzed_at'] ?? '')); if ($c !== '' && substr($c, 0, 10) >= $sd) $ln++; }
         $need = 0; foreach (waThreads(isMysql() ? addDays(-30) . ' 00:00:00' : '') as $r) if ($r['state'] === 'PERLU DIBALAS' && !$r['g']) $need++;
-        $op = 0; $od = 0; $dt = 0; foreach (tasksAll() as $t) { if (($t['status'] ?? '') !== 'open') continue; $op++; $d = (string)($t['due'] ?? ''); if ($d !== '' && $d < today()) $od++; elseif ($d === today()) $dt++; }
+        $op = 0; $od = 0; $dt = 0; foreach (tasksAll() as $t) { if (!is_array($t) || !in_array($t['status'] ?? '', TK_OPEN, true)) continue; $op++; $d = (string)($t['due'] ?? ''); if ($d !== '' && $d < today()) $od++; elseif ($d === today()) $dt++; }
         $pl = ['today' => 'hari ini', '7d' => '7 hari terakhir', '30d' => '30 hari terakhir'][$p];
         return [false, 'Statistik ' . $pl . ' (sejak ' . $sd . ' WIB):'
             . "\n- WhatsApp: " . count($wa) . ' kontak, ' . $waMsg . ' pesan masuk' . ($newC ? ', ' . $newC . ' kontak baru' : '')
             . "\n- Web: " . count($web) . ' percakapan, ' . $webMsg . ' pesan masuk'
             . "\n- Lead baru: " . $ln . ' (total lead ' . count(leads()) . ')'
             . "\n- Chat WA yang saat ini PERLU DIBALAS: " . $need
-            . "\n- Task Claude terbuka: " . $op . ', tenggat hari ini ' . $dt . ', lewat tenggat ' . $od
+            . "\n- Task kanban belum selesai: " . $op . ', tenggat hari ini ' . $dt . ', lewat tenggat ' . $od
             . (isMysql() ? '' : "\nCatatan: data chat dihitung dari log yang tersimpan (dibatasi log_limit dashboard).")];
     }
     case 'list_tasks': {
-        $st = in_array($s('status'), ['open', 'done', 'all'], true) ? $s('status') : 'open';
+        $st = $s('status') !== '' ? $s('status') : 'open';
         $du = $s('due'); $wk = addDays(7);
-        $rows = array_values(array_filter(tasksAll(), function ($t) use ($st, $du, $wk) {
-            if ($st !== 'all' && ($t['status'] ?? 'open') !== $st) return false;
+        $as = ''; if ($s('assignee') !== '') { $as = in_array(mb_strtolower($s('assignee')), ['saya', 'aku', 'me'], true) ? me()[0] : userFind($s('assignee')); if ($as === null) return [true, 'Pengguna "' . cut($s('assignee'), 40) . '" tidak ditemukan.']; }
+        $rows = array_values(array_filter(tasksAll(), function ($t) use ($st, $du, $wk, $as) {
+            if (!is_array($t)) return false;
+            $x = (string)($t['status'] ?? 'new');
+            if ($st === 'open' && !in_array($x, TK_OPEN, true)) return false;
+            if ($st === 'done' && !in_array($x, ['done', 'closed'], true)) return false;
+            if (!in_array($st, ['open', 'done', 'all'], true) && $x !== $st) return false;
+            if ($as !== '' && ($t['assignee'] ?? '') !== $as) return false;
             $d = (string)($t['due'] ?? '');
             if ($du === 'today') return $d === today();
             if ($du === 'week') return $d !== '' && $d >= today() && $d <= $wk;
-            if ($du === 'overdue') return $d !== '' && $d < today() && ($t['status'] ?? '') === 'open';
+            if ($du === 'overdue') return $d !== '' && $d < today() && in_array($x, TK_OPEN, true);
             return true;
         }));
         $pr = ['high' => 0, 'normal' => 1, 'low' => 2];
         usort($rows, function ($x, $y) use ($pr) {
             $dx = ($x['due'] ?? '') ?: '9999'; $dy = ($y['due'] ?? '') ?: '9999';
-            return [$dx, $pr[$x['priority'] ?? 'normal'] ?? 1, $x['created'] ?? ''] <=> [$dy, $pr[$y['priority'] ?? 'normal'] ?? 1, $y['created'] ?? ''];
+            return [$dx, $pr[$x['priority'] ?? 'normal'] ?? 1, $y['updated_at'] ?? ''] <=> [$dy, $pr[$y['priority'] ?? 'normal'] ?? 1, $x['updated_at'] ?? ''];
         });
-        if (!$rows) return [false, 'Tidak ada task (' . $st . ($du !== '' ? ', ' . $du : '') . '). Hari ini ' . today() . '.'];
-        return [false, count($rows) . ' task (' . $st . ($du !== '' ? ', tenggat ' . $du : '') . '), hari ini ' . today() . ":\n" . implode("\n", array_map('taskLine', $rows))];
+        $tot = count($rows); $rows = array_slice($rows, 0, $lim(30, 200));
+        $o = 'Menampilkan ' . count($rows) . ' dari ' . $tot . ' task (status ' . $st . ($du !== '' ? ', tenggat ' . $du : '') . ($as !== '' ? ', PJ ' . uName($as) : '') . '). Hari ini ' . today() . '.';
+        foreach ($rows as $t) $o .= "\n" . taskLine($t);
+        $us = []; foreach (users() as $un => $x) if (in_array($x['role'] ?? '', ['super_admin', 'admin', 'supervisor', 'wa_agent', 'sales'], true)) $us[] = $un . ' (' . ($x['name'] ?? $un) . ')';
+        if ($us) $o .= "\nBisa ditugaskan ke: " . implode('; ', $us) . '. Akun saya: ' . me()[0] . '.';
+        return [false, $o];
     }
     case 'add_task': {
-        $title = cut($s('title'), 300); if ($title === '') return [true, 'Judul task wajib diisi.'];
+        $title = tkClean(preg_replace('/\s+/u', ' ', $s('title')), 300); if ($title === '') return [true, 'Judul task wajib diisi.'];
         $due = ''; if ($s('due') !== '') { $due = parseDate($s('due')); if ($due === null) return [true, 'Tenggat "' . cut($s('due'), 40) . '" tidak dikenali. Pakai YYYY-MM-DD, besok, lusa, atau nama hari.']; }
         $pri = in_array($s('priority'), ['low', 'normal', 'high'], true) ? $s('priority') : 'normal';
-        $contact = null;
+        $as = ''; if ($s('assignee') !== '') { $as = in_array(mb_strtolower($s('assignee')), ['saya', 'aku', 'me'], true) ? me()[0] : userFind($s('assignee')); if ($as === null) return [true, 'Penanggung jawab "' . cut($s('assignee'), 40) . '" tidak ditemukan. Lihat daftar pengguna di list_tasks.']; }
+        $note = tkClean($s('notes'), 2000); $lead = '';
         if ($s('contact') !== '') {
             [$t, $v] = resolveContact($s('contact'));
-            $contact = $t === 'wa' ? ['number' => $v, 'name' => cName($v)] : ($t === 'web' ? ['web' => $v] : ['text' => cut($s('contact'), 120)]);
+            if ($t === 'wa' && isset(leads()[$v])) $lead = $v;
+            else $note = trim('Kontak: ' . ($t === 'wa' ? who($v) : ($t === 'web' ? 'chat web ' . $v : cut($s('contact'), 120))) . "\n" . $note);
         }
-        $now = date('Y-m-d H:i');
-        $task = ['id' => 't_' . date('Ymd') . '_' . bin2hex(random_bytes(2)), 'title' => $title, 'notes' => cut($s('notes'), 2000), 'status' => 'open', 'priority' => $pri,
-                 'due' => $due, 'contact' => $contact, 'source' => 'claude', 'created' => $now, 'updated' => $now];
-        $r = tasksMutate(function (&$all) use ($task) {
-            if (count($all) >= 2000) return 'Batas 2000 task tercapai. Hapus task lama di data/mcp-tasks.json.';
-            foreach ($all as $x) if (($x['status'] ?? '') === 'open' && mb_strtolower($x['title']) === mb_strtolower($task['title']) && ($x['due'] ?? '') === $task['due']) return ['dup' => $x];
-            $all[] = $task; return ['task' => $task];
+        [$me, $meName] = me(); $now = date('Y-m-d H:i:s');
+        $r = tasksMutate(function (&$all) use ($title, $due, $pri, $as, $note, $lead, $me, $meName, $now) {
+            foreach ($all as $x) if (is_array($x) && in_array($x['status'] ?? '', TK_OPEN, true) && mb_strtolower((string)($x['title'] ?? '')) === mb_strtolower($title) && (string)($x['due'] ?? '') === $due) return ['dup' => $x];
+            if (count($all) >= TASKS_MAX) return 'Batas ' . TASKS_MAX . ' task tercapai. Hapus task lama yang sudah Closed dulu.';
+            do { $id = 't' . bin2hex(random_bytes(6)); } while (isset($all[$id]));
+            $t = ['id' => $id, 'title' => $title, 'status' => 'new', 'assignee' => $as, 'due' => $due, 'src' => null, 'lead' => $lead, 'notes' => [],
+                  'log' => [['at' => $now, 'by' => $me, 'by_name' => $meName, 's' => 'new']], 'by' => $me, 'by_name' => $meName, 'created_at' => $now, 'status_at' => $now,
+                  'priority' => $pri, 'source' => 'claude', 'updated_at' => $now, 'updated_by' => $me, 'updated_by_name' => $meName];
+            if ($note !== '') $t['notes'][] = ['id' => 'n' . bin2hex(random_bytes(4)), 'by' => $me, 'by_name' => $meName, 'at' => $now, 'text' => $note];
+            $all[$id] = $t; return ['task' => $t];
         });
         if (is_string($r)) return [true, $r];
-        return [false, isset($r['dup']) ? "Task yang sama sudah ada:\n" . taskLine($r['dup']) : "Task tersimpan:\n" . taskLine($r['task'])];
+        return [false, isset($r['dup']) ? "Task yang sama sudah ada di kanban:\n" . taskLine($r['dup']) : "Task masuk kanban (kolom Baru):\n" . taskLine($r['task'])];
     }
     case 'update_task': {
-        $id = preg_replace('/[^a-z0-9_]/i', '', $s('id')); if ($id === '') return [true, 'id task wajib diisi (lihat list_tasks).'];
+        $id = preg_replace('/[^a-z0-9]/', '', mb_strtolower($s('id'))); if ($id === '') return [true, 'id task wajib diisi (lihat list_tasks).'];
         $ch = [];
-        if ($s('status') !== '') { if (!in_array($s('status'), ['open', 'done'], true)) return [true, 'status harus open atau done.']; $ch['status'] = $s('status'); }
-        if ($s('title') !== '') $ch['title'] = cut($s('title'), 300);
+        if ($s('status') !== '') { $x = tkStatus($s('status')); if ($x === null) return [true, 'Status tidak dikenal. Pilihan: new, progress, pending, done, closed.']; $ch['status'] = $x; }
+        if ($s('title') !== '') $ch['title'] = tkClean(preg_replace('/\s+/u', ' ', $s('title')), 300);
         if ($s('priority') !== '') { if (!in_array($s('priority'), ['low', 'normal', 'high'], true)) return [true, 'priority harus low, normal, atau high.']; $ch['priority'] = $s('priority'); }
         if ($s('due') !== '') { if ($s('due') === '-') $ch['due'] = ''; else { $d = parseDate($s('due')); if ($d === null) return [true, 'Tenggat tidak dikenali.']; $ch['due'] = $d; } }
-        $note = cut($s('notes'), 2000);
+        if ($s('assignee') !== '') { if ($s('assignee') === '-') $ch['assignee'] = ''; else { $u = in_array(mb_strtolower($s('assignee')), ['saya', 'aku', 'me'], true) ? me()[0] : userFind($s('assignee')); if ($u === null) return [true, 'Penanggung jawab tidak ditemukan.']; $ch['assignee'] = $u; } }
+        $note = tkClean($s('notes'), 2000);
         if (!$ch && $note === '') return [true, 'Tidak ada yang diubah.'];
-        $r = tasksMutate(function (&$all) use ($id, $ch, $note) {
-            foreach ($all as $i => $t) {
-                if (($t['id'] ?? '') !== $id) continue;
-                $t = array_merge($t, $ch);
-                if ($note !== '') $t['notes'] = trim((string)($t['notes'] ?? '') . "\n" . '[' . date('Y-m-d H:i') . '] ' . $note);
-                if (($ch['status'] ?? '') === 'done') $t['done_at'] = date('Y-m-d H:i'); elseif (($ch['status'] ?? '') === 'open') unset($t['done_at']);
-                $t['updated'] = date('Y-m-d H:i'); $all[$i] = $t;
-                return ['task' => $t];
+        [$me, $meName] = me(); $now = date('Y-m-d H:i:s');
+        $r = tasksMutate(function (&$all) use ($id, $ch, $note, $me, $meName, $now) {
+            if (!isset($all[$id]) || !is_array($all[$id])) return 'Task ' . $id . ' tidak ditemukan. Lihat id dengan list_tasks.';
+            $t = $all[$id]; $prev = (string)($t['status'] ?? 'new');
+            foreach ($ch as $k => $v) $t[$k] = $v;
+            if (isset($ch['status']) && $ch['status'] !== $prev) {
+                $t['status_at'] = $now;
+                $t['log'] = array_slice(array_merge((array)($t['log'] ?? []), [['at' => $now, 'by' => $me, 'by_name' => $meName, 's' => $ch['status']]]), -50);
             }
-            return 'Task ' . $id . ' tidak ditemukan. Lihat id dengan list_tasks.';
+            if ($note !== '') {
+                $notes = array_values((array)($t['notes'] ?? []));
+                if (count($notes) >= TASK_NOTES_MAX) return 'Batas ' . TASK_NOTES_MAX . ' catatan per task tercapai.';
+                $notes[] = ['id' => 'n' . bin2hex(random_bytes(4)), 'by' => $me, 'by_name' => $meName, 'at' => $now, 'text' => $note]; $t['notes'] = $notes;
+            }
+            $t['updated_at'] = $now; $t['updated_by'] = $me; $t['updated_by_name'] = $meName;
+            $all[$id] = $t; return ['task' => $t];
         });
         if (is_string($r)) return [true, $r];
         return [false, "Task diperbarui:\n" . taskLine($r['task'])];
@@ -461,7 +526,7 @@ case 'initialize':
         'capabilities' => ['tools' => new stdClass()],
         'serverInfo' => ['name' => 'dei-chatbot-dias2', 'version' => MCP_VERSION . (preg_match("/define\\('DEI_VERSION', '([^']+)'/", (string)@file_get_contents(dirname(__DIR__) . '/api/index.php', false, null, 0, 4096), $vm) ? ' / tenant ' . $vm[1] : '')],
         'instructions' => 'Data chat WhatsApp & web, kontak, lead, dan task pribadi dari DEI Chatbot tenant dias-2. Waktu WIB; hari ini ' . today() . '. '
-            . 'Chat, kontak & lead hanya bisa dibaca; task bisa ditambah dan diubah. Jawab ringkas karena sering dipakai lewat suara.']]);
+            . 'Chat, kontak & lead hanya bisa dibaca; task (kanban menu Task dashboard) bisa ditambah, diubah, dan ditugaskan ke tim. Jawab ringkas karena sering dipakai lewat suara.']]);
 case 'ping':
     out(['jsonrpc' => '2.0', 'id' => $id, 'result' => new stdClass()]);
 case 'tools/list':
