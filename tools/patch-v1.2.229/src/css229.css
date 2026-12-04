@@ -1,0 +1,24 @@
+/* v1.2.229: side-mini — menu kiri bisa disembunyikan + titik pembaruan di ikon */
+#nav button .ic{position:relative}
+.rel-dot-nav{position:absolute;top:-3px;right:-5px;width:8px;height:8px;border-radius:50%;background:#ef4444;box-shadow:0 0 0 2px #fff;pointer-events:none}
+.side-tog{display:flex;align-items:center;justify-content:center;position:absolute;top:27px;right:-12px;width:24px;height:24px;padding:0;border-radius:50%;border:1px solid var(--line);background:#fff;color:var(--muted);cursor:pointer;z-index:21;box-shadow:0 2px 6px rgba(15,23,42,.08)}
+.side-tog:hover{color:var(--brand)}
+.side-tog svg{transition:transform .2s}
+html.side-anim .side{transition:width .2s ease}
+html.side-anim main{transition:margin-left .2s ease}
+@media(max-width:860px){.side-tog{display:none!important}}
+@media(min-width:861px){
+  html.side-mini .side{width:68px}
+  html.side-mini main{margin-left:68px}
+  html.side-mini .side-tog svg{transform:rotate(180deg)}
+  html.side-mini .brand{padding:20px 0 16px;justify-content:center}
+  html.side-mini .brand [data-brand-text]{display:none}
+  html.side-mini nav{padding:12px 8px;overflow-x:hidden}
+  html.side-mini #nav button{font-size:0;gap:0;justify-content:center;padding:11px 0;position:relative}
+  html.side-mini #nav button .wa-sidebar-badge,html.side-mini #nav button .tk-nb{position:absolute;top:7px;right:12px;min-width:0;width:9px;height:9px;padding:0;margin:0;font-size:0;line-height:0;border-radius:50%;box-shadow:0 0 0 2px #fff}
+  html.side-mini .who{padding:10px 8px}
+  html.side-mini .who-top{justify-content:center}
+  html.side-mini .who-id{display:none}
+  html.side-mini .who button:not(.who-sup){font-size:0;padding:8px 0;margin-right:0!important;display:flex;align-items:center;justify-content:center}
+  html.side-mini .who button:not(.who-sup) span{margin-right:0!important}
+}
