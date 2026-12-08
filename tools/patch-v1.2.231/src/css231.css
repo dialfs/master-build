@@ -1,0 +1,31 @@
+
+/* === v1.2.231: inbox-penuh — Percakapan WA ala WhatsApp Web (desktop): menu jadi ikon, judul halaman hilang, filter di atas daftar, panel info bisa ditutup === */
+@media(min-width:861px){
+  body.wa-full main{max-width:none}
+  html.hk-desk body.wa-full main{max-width:none;padding:76px 12px 12px}
+  body.wa-full #panel-wachat > .ph{display:none}
+  body.wa-full #panel-wachat > .card{border-radius:10px}
+  body.wa-full #panel-wachat .wachat-lcol{width:360px}
+  .wa-lhead{flex:none;display:flex;flex-direction:column;gap:8px;padding:8px 12px 10px;border-bottom:1px solid var(--line);background:#fff;min-width:0}
+  .wa-lhead #waFlagCards{display:block;padding:0;margin:0}
+  .wa-lhead #waFlagCards:not(:has(.wa-mode-pill)){display:none}
+  .wa-lhead #waFlagCards .wa-flag-cards{display:none!important}
+  .wa-lhead #waFlagCards .wa-mode-pill{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:11.5px;line-height:1.4;white-space:normal;padding:6px 10px;border-radius:8px}
+  .wa-lhead .wa-filter-bar{padding:0;border:0;background:transparent;gap:6px;flex-wrap:wrap}
+  .wa-lhead .wa-chips{display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;scrollbar-width:none;flex:1 1 100%;min-width:0;padding-bottom:2px;
+    -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 24px),transparent)}
+  .wa-lhead .wa-chips::-webkit-scrollbar{display:none}
+  .wa-lhead .wa-chips .wa-filter-btn{flex:none;white-space:nowrap;padding:4px 10px}
+  .wa-lhead .wa-fbar2,.wa-lhead .wa-fbar2.tf-on{flex-wrap:wrap;gap:6px;min-width:0}
+  .wa-lhead .wa-fbar2 .wa-sp{display:none}
+  .wa-lhead .wa-dd{flex:1 1 140px;min-width:0;height:32px}
+  .wa-lhead .wa-dd select{max-width:none;width:100%;min-width:0;font-size:12.5px;padding:0 24px 0 29px}
+  .wa-lhead .wa-dd > svg{left:9px}
+  .wa-lhead .wa-dd .wa-dd-chev{right:6px}
+  .wa-lhead .wa-fbar2 .wa-lbl-t{display:none}
+  .wa-lhead .wa-fbar2 .wa-filter-btn{padding:0 9px;height:32px;flex:none}
+}
+@media(min-width:1280px){
+  body.wa-full #panel-wachat .wachat-info{width:290px}
+  body.wa-full.wa-info-off #panel-wachat .wachat-info{display:none}
+}
