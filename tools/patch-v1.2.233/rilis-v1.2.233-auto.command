@@ -37,7 +37,7 @@ PY
 echo; echo "== 3/5 Deploy LIVE (pusat: paket rilis) =="
 cd "$HERD/dei-pusat" || stop "folder dei-pusat tidak ada"
 [[ -z "$(git status --porcelain)" ]] || { git status --short; stop "dei-pusat masih punya perubahan belum di-commit; deploy dibatalkan."; }
-./dev/deploy.sh --go | tail -6 || stop "DEPLOY GAGAL"
+bash ./dev/deploy.sh --go | tail -6 || stop "DEPLOY GAGAL"
 source dev/config.sh
 echo; echo "== 4/5 Tenant Support, dias-2, omowaynuenco & demo: update ke $V =="
 ssh -p "${SSH_PORT}" "${SSH_USER}@${SSH_HOST}" "cd ${REMOTE_ROOT} && php backend/update-push.php only=dei-support; php backend/update-push.php only=dias-2; php backend/update-push.php only=omowaynuenco && php backend/update-push.php only=demo" || echo "(!) periksa pesan di atas"
