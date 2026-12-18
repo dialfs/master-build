@@ -1,0 +1,86 @@
+      <div class="card" data-role-card="super_admin" id="oc_card"><!-- v1.2.238: lead-qualified -->
+        <h3>Konversi Lead Qualified ke Google Ads &amp; Meta</h3>
+        <div class="desc">Saat Lead Rating kontak WhatsApp naik ke tahap terpilih, kontak itu dicatat sekali sebagai <b>Lead Qualified</b> lalu dikirim balik ke iklan: Google Ads lewat file CSV (Scheduled upload, memakai GCLID dari kode ref) dan Meta lewat Conversions API (nomor HP di-hash). Butuh <b>Lacak Sumber Iklan ke WhatsApp</b> aktif.</div>
+        <div class="toggle-row"><div><div class="tt">Aktifkan Konversi Lead Qualified</div><div class="td">Kontak yang sudah pernah qualified tidak dicatat dua kali.</div></div>
+          <label class="switch"><input type="checkbox" id="oc_on"><span class="sl"></span></label></div>
+        <div class="row"><label class="fl">Dihitung qualified saat Lead Rating menjadi</label>
+          <div><label style="margin-right:14px"><input type="checkbox" class="oc_st" value="warm"> Warm</label><label style="margin-right:14px"><input type="checkbox" class="oc_st" value="hot_prospect"> Hot Prospect</label><label><input type="checkbox" class="oc_st" value="active_customer"> Active Customer</label></div></div>
+        <div class="grid2">
+          <div class="row"><label class="fl">Nama conversion action Google Ads</label><input type="text" id="oc_name" placeholder="WA Lead Qualified"><div class="help">Harus sama persis dengan conversion action (jenis Import &gt; Conversions from clicks) di Google Ads.</div></div>
+          <div class="row"><label class="fl">Nilai per lead</label><input type="number" id="oc_value" min="0" step="1000" placeholder="0"><div class="help">Mata uang <input type="text" id="oc_cur" maxlength="3" style="width:60px;display:inline-block" placeholder="IDR">. 0 = tanpa nilai.</div></div>
+        </div>
+        <div class="toggle-row"><div><div class="tt">Sertakan nomor HP (hash)</div><div class="td">Kolom Phone Number SHA-256 untuk Enhanced Conversions for leads.</div></div>
+          <label class="switch"><input type="checkbox" id="oc_phone"><span class="sl"></span></label></div>
+        <div class="row"><label class="fl">URL Scheduled upload Google Ads</label><input type="text" id="oc_url" class="mono" readonly placeholder="Aktifkan lalu simpan untuk membuat URL"><div class="help" id="oc_pull"></div>
+          <button class="btn ghost" type="button" id="oc_copy">Salin URL</button> <button class="btn ghost" type="button" id="oc_regen">Buat URL baru</button></div>
+        <h3 style="margin-top:18px">Meta Conversions API</h3>
+        <div class="toggle-row"><div><div class="tt">Kirim ke Meta</div><div class="td">Event dikirim saat kontak jadi qualified; gagal dicoba ulang otomatis (maks 7 hari).</div></div>
+          <label class="switch"><input type="checkbox" id="oc_m_on"><span class="sl"></span></label></div>
+        <div class="grid2">
+          <div class="row"><label class="fl">Dataset / Pixel ID</label><input type="text" id="oc_m_pixel" placeholder="1044718568255132"></div>
+          <div class="row"><label class="fl">Nama event</label><input type="text" id="oc_m_event" placeholder="QualifiedLead"></div>
+          <div class="row"><label class="fl">Token Conversions API</label><input type="password" id="oc_m_token" autocomplete="off" placeholder="Kosongkan untuk tidak mengubah"><div class="help" id="oc_m_tok"></div></div>
+          <div class="row"><label class="fl">Test Event Code (opsional)</label><input type="text" id="oc_m_test" placeholder="TEST12345"><div class="help">Selama terisi, event masuk ke Test events saja. Kosongkan untuk live.</div></div>
+        </div>
+        <div class="row"><button class="btn" type="button" id="oc_save">Simpan</button> <button class="btn ghost" type="button" id="oc_mtest">Kirim Event Uji ke Meta</button></div>
+        <div class="help" id="oc_msg"></div>
+        <div class="help" id="oc_sum" style="margin-top:10px"></div>
+        <div style="overflow-x:auto"><table class="tbl" id="oc_tbl" style="width:100%;font-size:.85rem"></table></div>
+      </div>
+<script>/* v1.2.238: lead-qualified — kartu pengaturan (mandiri, tidak bergantung app.js) */
+(function () {
+  var p = location.pathname, i = p.indexOf('/dashboard/chatbot-ai'), b = i >= 0 ? p.slice(0, i) : p.replace(/\/[^\/]*$/, '');
+  var API = location.origin + b + '/api/index.php', loaded = false;
+  function $(id) { return document.getElementById(id); }
+  function tok() { try { return localStorage.getItem('dei_token@' + b) || localStorage.getItem('dei_token') || ''; } catch (e) { return ''; } }
+  function call(a, body) {
+    var o = { method: body ? 'POST' : 'GET', headers: { 'X-Auth-Token': tok() }, cache: 'no-store' };
+    if (body) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
+    return fetch(API + '?action=' + a, o).then(function (r) { return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }); });
+  }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function msg(t, bad) { var m = $('oc_msg'); m.textContent = t; m.style.color = bad ? '#c0392b' : ''; }
+  var LB = { warm: 'Warm', hot_prospect: 'Hot Prospect', active_customer: 'Active Customer' };
+  function load() {
+    call('oconv_get').then(function (d) {
+      if (!d.ok) { msg(d.error || 'Gagal memuat.', true); return; }
+      var c = d.cfg; loaded = true;
+      $('oc_on').checked = !!c.on; $('oc_name').value = c.name; $('oc_value').value = c.value || 0; $('oc_cur').value = c.cur; $('oc_phone').checked = !!c.phone;
+      [].forEach.call(document.querySelectorAll('.oc_st'), function (x) { x.checked = c.stages.indexOf(x.value) >= 0; });
+      $('oc_url').value = d.csv_url || '';
+      $('oc_pull').textContent = d.pulled_at ? ('Terakhir ditarik: ' + d.pulled_at + ' (' + d.pulled_n + ' baris)') : 'Belum pernah ditarik Google Ads.';
+      $('oc_m_on').checked = !!c.meta.on; $('oc_m_pixel').value = c.meta.pixel; $('oc_m_event').value = c.meta.event; $('oc_m_test').value = c.meta.test;
+      $('oc_m_tok').textContent = c.meta.token_set ? ('Token tersimpan: ' + c.meta.masked) : 'Token belum diisi.';
+      var n = d.count;
+      $('oc_sum').innerHTML = (d.wa_attr ? '' : '<b style="color:#c0392b">Lacak Sumber Iklan ke WhatsApp sedang mati — kode ref tidak tercatat.</b><br>') +
+        'Lead qualified tercatat: <b>' + n.total + '</b> · dengan GCLID (ke Google Ads): <b>' + n.gclid + '</b> · Meta terkirim: <b>' + n.meta_ok + '</b>' + (n.meta_err ? ' · Meta gagal: <b>' + n.meta_err + '</b>' : '');
+      $('oc_tbl').innerHTML = d.rows.length ? '<tr><th align="left">Waktu</th><th align="left">Kontak</th><th align="left">Lead Rating</th><th align="left">Sumber</th><th align="left">Klik</th><th align="left">Meta</th></tr>' +
+        d.rows.map(function (r) { return '<tr><td>' + esc(r.at) + '</td><td>' + esc(r.name || ('+' + r.number)) + '</td><td>' + esc(LB[r.stage] || r.stage) + '</td><td>' + esc(r.src) + (r.cmp ? '<br><small>' + esc(r.cmp) + '</small>' : '') + '</td><td>' + esc(r.click || '-') + '</td><td>' + esc(r.meta || '-') + '</td></tr>'; }).join('') : '';
+    });
+  }
+  function collect(extra) {
+    var st = [].filter.call(document.querySelectorAll('.oc_st'), function (x) { return x.checked; }).map(function (x) { return x.value; });
+    var b2 = { on: $('oc_on').checked, stages: st, name: $('oc_name').value, value: $('oc_value').value || 0, cur: $('oc_cur').value || 'IDR', phone: $('oc_phone').checked,
+      meta: { on: $('oc_m_on').checked, pixel: $('oc_m_pixel').value, event: $('oc_m_event').value || 'QualifiedLead', test: $('oc_m_test').value, token: $('oc_m_token').value } };
+    for (var k in (extra || {})) b2[k] = extra[k];
+    return b2;
+  }
+  function save(extra) {
+    msg('Menyimpan…');
+    return call('oconv_save', collect(extra)).then(function (d) { if (!d.ok) { msg(d.error || 'Gagal menyimpan.', true); return false; } $('oc_m_token').value = ''; msg('Tersimpan.'); load(); return true; });
+  }
+  function init() {
+    if (!$('oc_card')) return;
+    $('oc_save').addEventListener('click', function () { save(); });
+    $('oc_regen').addEventListener('click', function () { if (confirm('URL lama berhenti bekerja. Ganti URL di Google Ads setelah ini. Lanjut?')) save({ regen: true }); });
+    $('oc_copy').addEventListener('click', function () { var u = $('oc_url'); if (!u.value) return; u.select(); try { navigator.clipboard.writeText(u.value); } catch (e) { document.execCommand('copy'); } msg('URL disalin.'); });
+    $('oc_mtest').addEventListener('click', function () {
+      save().then(function (ok) { if (!ok) return; msg('Mengirim event uji…');
+        call('oconv_meta_test', {}).then(function (d) { msg(d.ok ? ('Event uji diterima Meta (' + d.received + '). Cek Events Manager > Test events.') : ('Gagal: ' + (d.error || '')), !d.ok); }); });
+    });
+    var io = ('IntersectionObserver' in window) ? new IntersectionObserver(function (es) { es.forEach(function (e) { if (e.isIntersecting && !loaded) load(); }); }) : null;
+    if (io) io.observe($('oc_card')); else load();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+</script>
